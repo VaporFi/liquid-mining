@@ -1,39 +1,14 @@
-name: Automate Claim - Scheduled
+name: Legacy automated claim (disabled)
 
-on:
-  schedule:
-    - cron: '0 0 1 * *' # Run on the first day of every month at 00:00 UTC
-  workflow_dispatch:
-    inputs:
-      network:
-        description: 'Network to run the automated claim task on'
-        required: true
-        default: 'avalanche'
+# The old task calls selectors removed during the season 40 upgrade.
+# No schedule or deployer key: use the permissionless worker in vaporverse.
+on: workflow_dispatch
 
 jobs:
-  automated-claim:
-    environment: production
+  disabled:
     runs-on: ubuntu-latest
-    env:
-      PRIVATE_KEY: ${{ secrets.DEPLOYER_KEY }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v3
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v3
-        with:
-          node-version: 18
-          cache: 'yarn'
-
-      - name: Install dependencies
-        run: yarn install --prefer-offline --frozen-lockfile
-
-      - name: Compile project with Hardhat
-        run: yarn hardhat compile
-
-      - name: Execute Automated Claim task
-        run: yarn hardhat automatedClaim --network avalanche --load-from-subgraph true
-
-      - name: Start a new season
-        run: yarn hardhat run scripts/startSeason.ts --network avalanche
+      - name: Explain replacement
+        run: |
+          echo 'Legacy automated claims are disabled. Use vapordex-api jobs:liquid-mining:permissionless payouts.'
+          exit 1
