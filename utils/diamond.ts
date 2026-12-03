@@ -128,19 +128,23 @@ export async function addOrReplaceFacets(
   diamondAddress: string,
   initContract: string = ZeroAddress,
   initData = '0x',
-  safe: Safe | undefined
+  safe?: Safe
 ): Promise<void> {
   const loupe = <IDiamondLoupe>(
     await ethers.getContractAt('IDiamondLoupe', diamondAddress)
   )
 
-  const cut = []
+  const cut: FacetCut[] = []
+  let introducesInstantExit = false
   for (const f of facets) {
     const replaceSelectors = []
     const addSelectors = []
     const facetAddress = await f.getAddress()
 
     const selectors = getSelectors(f)
+    if (f.interface.getFunction('unlockWithMaxFee')) {
+      introducesInstantExit = true
+    }
 
     for (const s of selectors) {
       if (RETIRED_SELECTORS.has(s.toLowerCase())) {
@@ -177,6 +181,36 @@ export async function addOrReplaceFacets(
         action: FacetCutAction.Add,
         functionSelectors: addSelectors,
       })
+    }
+  }
+
+  // Remove any retired selectors that are still routed on-chain (e.g. setPendingWithdrawals)
+  const routedRetiredSelectors: string[] = []
+  for (const retiredSelector of RETIRED_SELECTORS) {
+    const addr = await loupe.facetAddress(retiredSelector)
+    if (addr !== ZeroAddress) {
+      routedRetiredSelectors.push(retiredSelector)
+    }
+  }
+  if (routedRetiredSelectors.length) {
+    cut.push({
+      facetAddress: ZeroAddress,
+      action: FacetCutAction.Remove,
+      functionSelectors: routedRetiredSelectors,
+    })
+  }
+
+  // Guard: never activate Instant Exit (UnlockFacetV2) while unlockFee is still above 5% (500 bps)
+  if (introducesInstantExit) {
+    const manager = await ethers.getContractAt(
+      ['function getUnlockFee() view returns (uint256)'],
+      diamondAddress
+    )
+    const currentUnlockFee = await manager.getUnlockFee()
+    if (currentUnlockFee > 500n) {
+      throw new Error(
+        `Refusing diamondCut that routes Instant Exit (UnlockFacetV2) while unlockFee is ${currentUnlockFee.toString()} bps (> 500 bps). Call setUnlockFee(500) before cutting UnlockFacetV2 or execute deploy/phase1-quick-wins-manifest.json.`
+      )
     }
   }
 
