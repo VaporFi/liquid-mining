@@ -19,7 +19,8 @@ export const addresses: {
     [ChainId.AVALANCHE_TESTNET]: '0xeA42E3030ab1406a0b6aAd077Caa927673a2c302',
   },
   vape: {
-    [ChainId.AVALANCHE]: '0x7bddaF6DbAB30224AA2116c4291521C7a60D5f55',
+    // Replacement VAPE token (matches LiquidMiningEmissionsController for Season 40+)
+    [ChainId.AVALANCHE]: '0xEd3c7c59d2C525BcbCfBD77D0fd7360c482631C9',
     [ChainId.AVALANCHE_TESTNET]: '0x0914aFfEbBAe91fB410A3Cd85a0C7AC740b030cF',
   },
   teamMultisig: {

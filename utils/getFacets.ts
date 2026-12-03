@@ -1,14 +1,8 @@
-import fs from 'fs'
-import path from 'path'
+import { RELEASE_FACETS } from './diamond'
 
-// Load facets from the src/facets folder, return an array of facet names
+// Return the explicit active release facet list (never blindly globbing superseded legacy facets)
 function getFacets(omit: string[] = ['DiamondCutFacet']) {
-  const facets = fs
-    .readdirSync('./src/facets')
-    .map((file) => path.parse(file).name)
-
-  // return array, filter out "DiamondCutFacet" and any omitted facets
-  return facets.filter((facet) => !omit.includes(facet))
+  return RELEASE_FACETS.filter((facet) => !omit.includes(facet))
 }
 
 export default getFacets
