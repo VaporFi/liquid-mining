@@ -10,20 +10,23 @@
 //     --deposit-facet 0x.. --mining-pass-facet 0x.. --boost-facet 0x.. \
 //     --unlock-facet 0x.. --fee-collector-facet 0x.. [--unlock-fee-bps 500]
 //   # 3. Rehearse every step on an anvil fork of live Avalanche and write deploy/phase1-quick-wins-manifest.json:
-//   node deploy/build-phase1-cut.mjs --rehearse --fork-rpc https://avalanche-c-chain-rpc.publicnode.com --write
+//   node deploy/build-phase1-cut.mjs --rehearse --fork-block <block> --write
 //
 // Enforces that:
 //   - None of the 10 retired Season 40 selectors or newly retired setPendingWithdrawals (0x04da60a5) are restored.
 //   - SeasonStartFacet (0x0a2aeabc) remains pinned to 0x2AFdb8E86eD460eaCF81b36C0CD7974158b60a7E
 //     so PermissionlessSeasonScheduler continues operating uninterrupted.
 //   - SeasonClaimFacet and WithdrawFacet remain intact.
-//   - Total live selector count transitions cleanly from 83 -> 87 (Remove 1, Replace 9, Add 5), dynamically verified on-chain.
-//   - Every deployed facet's runtimeCodeKeccak matches compiledRuntimeKeccak.
-//   - Manifest is only written when all post-checks pass and (unless --allow-dirty) source tree is clean.
+//   - setUnlockFee(unlockFeeBps) executes BEFORE diamondCut so Instant Exit activates immediately at the target fee
+//     (zero transition window at the legacy 10% rate).
+//   - Total live selector count transitions cleanly from 83 -> 89 (Remove 1, Replace 9, Add 7), dynamically verified on-chain.
+//   - Fresh `forge build` runs during rehearsal and every deployed facet's runtimeCodeKeccak matches compiledRuntimeKeccak.
+//   - Manifest is only written when all post-checks pass and (unless --allow-dirty) the entire git repo is clean.
 
 import { execFileSync, spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import net from "node:net";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -43,9 +46,11 @@ const C = {
 const SEL = {
   // DepositFacetV3
   deposit: "0xb6b55f25", // deposit(uint256) — Replace
-  purchaseAndDeposit: "0x705173c0", // purchaseAndDeposit(uint256,uint256) — Add (verified against compiled artifact below)
+  purchaseAndDeposit: "0x00000000", // resolved via cast sig below — Add
+  purchaseAndDepositWithMaxFee: "0x00000000", // resolved via cast sig below — Add
   // MiningPassFacetV2
   purchase: "0xefef39a1", // purchase(uint256) — Replace
+  purchaseWithMaxFee: "0x00000000", // resolved via cast sig below — Add
   getMiningPassFee: "0x675f4b76", // getMiningPassFee(address,uint256) — Replace
   miningPassOf: "0xfe315a13", // miningPassOf(address) — Replace
   // BoostFacetV3
@@ -53,13 +58,13 @@ const SEL = {
   // UnlockFacetV2
   unlock: "0x6198e339", // unlock(uint256) — Replace
   cooldownPeriod: "0x6e99d52f", // COOLDOWN_PERIOD() — Replace
-  getUnlockFee: "0x00000000", // getUnlockFee() — resolved from cast sig below
-  unlockWithMaxFee: "0x00000000", // unlockWithMaxFee(uint256,uint256) — resolved from cast sig below
+  getUnlockFee: "0x00000000", // resolved via cast sig below — Add
+  unlockWithMaxFee: "0x00000000", // resolved via cast sig below — Add
   // FeeCollectorFacetV2
   collectBoostFees: "0xb2e07cf4", // collectBoostFees() — Replace
   collectUnlockFees: "0x238e2b2b", // collectUnlockFees() — Replace
-  collectMiningPassFees: "0x00000000", // resolved below
-  collectPendingFees: "0x00000000", // resolved below
+  collectMiningPassFees: "0x00000000", // resolved via cast sig below — Add
+  collectPendingFees: "0x00000000", // resolved via cast sig below — Add
   // Protected live selectors
   startNewSeasonFunded: "0x0a2aeabc",
   withdrawUnlocked: "0x6fcd112b",
@@ -99,6 +104,8 @@ const artifact = (file, name) => JSON.parse(readFileSync(join(ROOT, "out", file,
 
 // Resolve new selectors directly via cast sig to guarantee zero typos
 SEL.purchaseAndDeposit = cast("sig", "purchaseAndDeposit(uint256,uint256)");
+SEL.purchaseAndDepositWithMaxFee = cast("sig", "purchaseAndDepositWithMaxFee(uint256,uint256,uint256)");
+SEL.purchaseWithMaxFee = cast("sig", "purchaseWithMaxFee(uint256,uint256)");
 SEL.getUnlockFee = cast("sig", "getUnlockFee()");
 SEL.unlockWithMaxFee = cast("sig", "unlockWithMaxFee(uint256,uint256)");
 SEL.collectMiningPassFees = cast("sig", "collectMiningPassFees()");
@@ -128,8 +135,8 @@ function creationData() {
   const unl = artifact("UnlockFacetV2.sol", "UnlockFacetV2");
   const fee = artifact("FeeCollectorFacetV2.sol", "FeeCollectorFacetV2");
 
-  verifyArtifactSelectors(dep, [SEL.deposit, SEL.purchaseAndDeposit], "DepositFacetV3");
-  verifyArtifactSelectors(mp, [SEL.purchase, SEL.getMiningPassFee, SEL.miningPassOf], "MiningPassFacetV2");
+  verifyArtifactSelectors(dep, [SEL.deposit, SEL.purchaseAndDeposit, SEL.purchaseAndDepositWithMaxFee], "DepositFacetV3");
+  verifyArtifactSelectors(mp, [SEL.purchase, SEL.purchaseWithMaxFee, SEL.getMiningPassFee, SEL.miningPassOf], "MiningPassFacetV2");
   verifyArtifactSelectors(bst, [SEL.claimBoost], "BoostFacetV3");
   verifyArtifactSelectors(unl, [SEL.unlock, SEL.cooldownPeriod, SEL.getUnlockFee, SEL.unlockWithMaxFee], "UnlockFacetV2");
   verifyArtifactSelectors(
@@ -156,8 +163,9 @@ function buildCutTuples(a) {
     { facet: a.BOOST_FACET, action: 1, selectors: [SEL.claimBoost] },
     { facet: a.UNLOCK_FACET, action: 1, selectors: [SEL.unlock, SEL.cooldownPeriod] },
     { facet: a.FEE_COLLECTOR_FACET, action: 1, selectors: [SEL.collectBoostFees, SEL.collectUnlockFees] },
-    // Add new selectors (5)
-    { facet: a.DEPOSIT_FACET, action: 0, selectors: [SEL.purchaseAndDeposit] },
+    // Add new selectors (7)
+    { facet: a.DEPOSIT_FACET, action: 0, selectors: [SEL.purchaseAndDeposit, SEL.purchaseAndDepositWithMaxFee] },
+    { facet: a.MINING_PASS_FACET, action: 0, selectors: [SEL.purchaseWithMaxFee] },
     { facet: a.UNLOCK_FACET, action: 0, selectors: [SEL.getUnlockFee, SEL.unlockWithMaxFee] },
     { facet: a.FEE_COLLECTOR_FACET, action: 0, selectors: [SEL.collectMiningPassFees, SEL.collectPendingFees] },
     // Remove setPendingWithdrawals (1)
@@ -206,23 +214,23 @@ function buildSteps(addr, unlockFeeBps) {
   return {
     cd,
     steps: [
-      step({ key: "deployDepositFacetV3", description: "Deploy DepositFacetV3 (pause enforcement + atomic purchaseAndDeposit)", to: null, data: cd.depositFacet.data }),
-      step({ key: "deployMiningPassFacetV2", description: "Deploy MiningPassFacetV2 (pause enforcement + nonReentrant + SafeERC20)", to: null, data: cd.miningPassFacet.data }),
+      step({ key: "deployDepositFacetV3", description: "Deploy DepositFacetV3 (pause enforcement + atomic purchaseAndDeposit / purchaseAndDepositWithMaxFee)", to: null, data: cd.depositFacet.data }),
+      step({ key: "deployMiningPassFacetV2", description: "Deploy MiningPassFacetV2 (pause enforcement + final-day deposit cutoff + purchaseWithMaxFee + nonReentrant + SafeERC20)", to: null, data: cd.miningPassFacet.data }),
       step({ key: "deployBoostFacetV3", description: "Deploy BoostFacetV3 (pause enforcement + nonReentrant + SafeERC20)", to: null, data: cd.boostFacet.data }),
-      step({ key: "deployUnlockFacetV2", description: "Deploy UnlockFacetV2 (Instant Exit 0h wait + getUnlockFee + settled guard + SafeERC20)", to: null, data: cd.unlockFacet.data }),
+      step({ key: "deployUnlockFacetV2", description: "Deploy UnlockFacetV2 (Instant Exit 0h wait + getUnlockFee + unlockWithMaxFee + WithdrawUnlockedVPND event + settled guard + SafeERC20)", to: null, data: cd.unlockFacet.data }),
       step({ key: "deployFeeCollectorFacetV2", description: "Deploy FeeCollectorFacetV2 (collectMiningPassFees + collectPendingFees(receiver,token) + SafeERC20)", to: null, data: cd.feeCollectorFacet.data }),
+      step({
+        key: "setUnlockFee",
+        description: `setUnlockFee(${unlockFeeBps}) — sets unlock fee to ${Number(unlockFeeBps) / 100}% (${unlockFeeBps} bps) BEFORE activating UnlockFacetV2 so Instant Exit has zero 10% transition window`,
+        to: C.diamond,
+        data: cast("calldata", "setUnlockFee(uint256)", String(unlockFeeBps)),
+      }),
       step({
         key: "diamondCut",
         description:
-          "diamondCut: Replace 9 (deposit, purchase, getMiningPassFee, miningPassOf, claimBoost, unlock, COOLDOWN_PERIOD, collectBoostFees, collectUnlockFees), Add 5 (purchaseAndDeposit, getUnlockFee, unlockWithMaxFee, collectMiningPassFees, collectPendingFees), Remove 1 (setPendingWithdrawals 0x04da60a5). Preserves SeasonStartFacet, SeasonClaimFacet, WithdrawFacet and never restores any retired Season 40 selector.",
+          "diamondCut: Replace 9 (deposit, purchase, getMiningPassFee, miningPassOf, claimBoost, unlock, COOLDOWN_PERIOD, collectBoostFees, collectUnlockFees), Add 7 (purchaseAndDeposit, purchaseAndDepositWithMaxFee, purchaseWithMaxFee, getUnlockFee, unlockWithMaxFee, collectMiningPassFees, collectPendingFees), Remove 1 (setPendingWithdrawals 0x04da60a5). Preserves SeasonStartFacet, SeasonClaimFacet, WithdrawFacet and never restores any retired Season 40 selector.",
         to: C.diamond,
         ...withTemplate((a) => cutCalldata(a)),
-      }),
-      step({
-        key: "setUnlockFee",
-        description: `setUnlockFee(${unlockFeeBps}) — sets Instant Exit fee to ${Number(unlockFeeBps) / 100}% (${unlockFeeBps} bps), configurable anytime by owner`,
-        to: C.diamond,
-        data: cast("calldata", "setUnlockFee(uint256)", String(unlockFeeBps)),
       }),
     ],
   };
@@ -230,13 +238,24 @@ function buildSteps(addr, unlockFeeBps) {
 
 function postChecks(key, a, unlockFeeBps) {
   const d = C.diamond;
-  const chk = (to, sig, args, expected) => ({ to, call: sig, args, expected, cast: `cast call ${to} "${sig}" ${args.join(" ")}`.trim() });
+  const chk = (to, sig, args, expected) => ({ kind: "call", to, call: sig, args, expected, cast: `cast call ${to} "${sig}" ${args.join(" ")}`.trim() });
+  const slotChk = (to, slot, expectedHex) => ({
+    kind: "storage",
+    to,
+    slot: String(slot),
+    expected: expectedHex,
+    cast: `cast storage ${to} ${slot}`,
+  });
   switch (key) {
+    case "setUnlockFee":
+      return [slotChk(d, 6, `0x${BigInt(unlockFeeBps).toString(16).padStart(64, "0")}`)];
     case "diamondCut":
       return [
         chk(d, "facetAddress(bytes4)(address)", [SEL.deposit], a.DEPOSIT_FACET),
         chk(d, "facetAddress(bytes4)(address)", [SEL.purchaseAndDeposit], a.DEPOSIT_FACET),
+        chk(d, "facetAddress(bytes4)(address)", [SEL.purchaseAndDepositWithMaxFee], a.DEPOSIT_FACET),
         chk(d, "facetAddress(bytes4)(address)", [SEL.purchase], a.MINING_PASS_FACET),
+        chk(d, "facetAddress(bytes4)(address)", [SEL.purchaseWithMaxFee], a.MINING_PASS_FACET),
         chk(d, "facetAddress(bytes4)(address)", [SEL.getMiningPassFee], a.MINING_PASS_FACET),
         chk(d, "facetAddress(bytes4)(address)", [SEL.miningPassOf], a.MINING_PASS_FACET),
         chk(d, "facetAddress(bytes4)(address)", [SEL.claimBoost], a.BOOST_FACET),
@@ -258,16 +277,19 @@ function postChecks(key, a, unlockFeeBps) {
         // All 11 retired selectors return address(0)
         ...ALL_RETIRED.map((sel) => chk(d, "facetAddress(bytes4)(address)", [sel], ZERO)),
         chk(d, "COOLDOWN_PERIOD()(uint256)", [], "0"),
+        chk(d, "getUnlockFee()(uint256)", [], String(unlockFeeBps)),
         chk(d, "owner()(address)", [], C.owner),
       ];
-    case "setUnlockFee":
-      return [chk(d, "getUnlockFee()(uint256)", [], String(unlockFeeBps))];
     default:
       return [];
   }
 }
 
 function runCheck(rpc, c) {
+  if (c.kind === "storage") {
+    const got = cast("storage", c.to, c.slot, "--rpc-url", rpc).split(" ")[0];
+    return { got, ok: lower(got) === lower(String(c.expected)) };
+  }
   const got = cast("call", c.to, c.call, ...c.args, "--rpc-url", rpc).split(" ")[0];
   return { got, ok: lower(got) === lower(String(c.expected)) };
 }
@@ -278,16 +300,44 @@ function countLiveSelectors(rpc) {
   return matches.length;
 }
 
-async function startAnvil(forkRpc, forkBlock, port) {
-  const args = ["--fork-url", forkRpc, "--port", String(port), "--silent", "--chain-id", String(C.chainId)];
+function findAvailablePort(requestedPort) {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.on("error", (err) => {
+      reject(
+        requestedPort
+          ? new Error(`Port ${requestedPort} is already in use (${err.message}); refusing to connect to an existing process`)
+          : err
+      );
+    });
+    server.listen(requestedPort || 0, "127.0.0.1", () => {
+      const addr = server.address();
+      const port = typeof addr === "object" && addr ? addr.port : requestedPort;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+async function startAnvil(forkRpc, forkBlock, requestedPort) {
+  const port = await findAvailablePort(requestedPort);
+  const args = ["--host", "127.0.0.1", "--fork-url", forkRpc, "--port", String(port), "--silent", "--chain-id", String(C.chainId)];
   if (forkBlock) args.push("--fork-block-number", String(forkBlock));
   const p = spawn("anvil", args, { stdio: "ignore" });
   const url = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 120; i++) {
+    if (p.exitCode !== null) {
+      throw new Error(`spawned anvil exited prematurely with code ${p.exitCode}`);
+    }
     try {
-      cast("block-number", "--rpc-url", url);
-      return { p, url };
-    } catch {
+      const bn = cast("block-number", "--rpc-url", url);
+      if (forkBlock && String(bn) !== String(forkBlock)) {
+        p.kill();
+        throw new Error(`anvil started at block ${bn}, expected requested fork block ${forkBlock}`);
+      }
+      return { p, url, port };
+    } catch (e) {
+      if (e instanceof Error && e.message.includes("expected requested fork block")) throw e;
       await new Promise((r) => setTimeout(r, 500));
     }
   }
@@ -296,9 +346,13 @@ async function startAnvil(forkRpc, forkBlock, port) {
 }
 
 async function rehearse(forkRpc, forkBlock, unlockFeeBps) {
-  const { p, url } = await startAnvil(forkRpc, forkBlock, Number(opt("--port", "8549")));
+  const requestedPort = opt("--port") ? Number(opt("--port")) : 0;
+  const { p, url } = await startAnvil(forkRpc, forkBlock, requestedPort);
   try {
     const block = cast("block-number", "--rpc-url", url);
+    if (forkBlock && String(block) !== String(forkBlock)) {
+      throw new Error(`fork block mismatch: got ${block}, expected ${forkBlock}`);
+    }
     const nonce0 = Number(cast("nonce", C.owner, "--rpc-url", url));
     const selectorCountBefore = countLiveSelectors(url);
     cast("rpc", "anvil_impersonateAccount", C.owner, "--rpc-url", url);
@@ -356,10 +410,11 @@ async function rehearse(forkRpc, forkBlock, unlockFeeBps) {
       });
       if (s.key === "diamondCut") {
         selectorCountAfter = countLiveSelectors(url);
-        const expectedAfter = selectorCountBefore - 1 + 5;
+        const expectedAfter = selectorCountBefore - 1 + 7;
         const countOk = selectorCountAfter === expectedAfter;
         if (!countOk) failures++;
         r.postChecks.push({
+          kind: "call",
           to: C.diamond,
           call: "facets() selector count",
           args: [],
@@ -385,16 +440,21 @@ async function main() {
   }
 
   if (flag("--rehearse")) {
-    const dirtySources = execFileSync(
-      "git",
-      ["-C", ROOT, "status", "--porcelain", "--", "src/", "deploy/build-phase1-cut.mjs", "utils/diamond.ts"],
-      { encoding: "utf8" }
-    ).trim();
-    if (flag("--write") && dirtySources && !flag("--allow-dirty")) {
+    const outPath = opt("--out", join(ROOT, "deploy/phase1-quick-wins-manifest.json"));
+    const relOutPath = relative(ROOT, outPath);
+    const dirtyLines = execFileSync("git", ["-C", ROOT, "status", "--porcelain"], { encoding: "utf8" })
+      .split("\n")
+      .map((line) => line.trimEnd())
+      .filter((line) => line.length > 0)
+      .filter((line) => line.slice(3) !== relOutPath);
+    if (flag("--write") && dirtyLines.length > 0 && !flag("--allow-dirty")) {
       throw new Error(
-        `Refusing to --write manifest from dirty source tree (commit src/ and deploy/build-phase1-cut.mjs first, or pass --allow-dirty):\n${dirtySources}`
+        `Refusing to --write manifest from dirty git repository (commit all source/config/dependency changes first, or pass --allow-dirty):\n${dirtyLines.join("\n")}`
       );
     }
+
+    // Always rebuild artifacts from the checked-out commit so stale out/ binaries cannot be certified
+    execFileSync("forge", ["build"], { cwd: ROOT, stdio: "inherit" });
 
     const forkRpc = opt("--fork-rpc", "https://avalanche-mainnet.gateway.tenderly.co");
     const r = await rehearse(forkRpc, opt("--fork-block"), unlockFeeBps);
@@ -419,7 +479,8 @@ async function main() {
       },
       build: {
         gitCommitAtGeneration: gitCommit,
-        gitSourcesClean: dirtySources === "",
+        gitRepoClean: dirtyLines.length === 0,
+        rebuiltBeforeRehearsal: true,
         solc: "0.8.18",
         optimizer: true,
         optimizerRuns: 1000000,
@@ -428,7 +489,6 @@ async function main() {
       constants: C,
       transactions: r.steps.map(({ key, ...s }) => ({ id: key, ...s })),
     };
-    const outPath = opt("--out", join(ROOT, "deploy/phase1-quick-wins-manifest.json"));
     const shouldWrite = flag("--write") && r.failures === 0;
     if (shouldWrite) {
       writeFileSync(outPath, JSON.stringify(manifest, null, 2) + "\n");

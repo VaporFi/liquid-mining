@@ -144,9 +144,9 @@ export async function addOrReplaceFacets(
 
     for (const s of selectors) {
       if (RETIRED_SELECTORS.has(s.toLowerCase())) {
-        throw new Error(
-          `Refusing to route retired selector ${s}. Use an explicit reviewed cut manifest (e.g. deploy/build-phase1-cut.mjs).`
-        )
+        // Skip retired selectors on facets like DiamondManagerFacet when deriving candidate cuts;
+        // assertSafeDiamondCut still enforces the denylist on the final cut.
+        continue
       }
       const addr = await loupe.facetAddress(s.toString())
 
@@ -155,11 +155,10 @@ export async function addOrReplaceFacets(
         continue
       }
 
-      if (addr.toLowerCase() !== (await f.getAddress()).toLowerCase()) {
+      if (addr.toLowerCase() !== facetAddress.toLowerCase()) {
         if (PROTECTED_SELECTORS.has(s.toLowerCase())) {
-          throw new Error(
-            `Refusing to replace protected selector ${s} (pinned by PermissionlessSeasonScheduler).`
-          )
+          // Leave scheduler-pinned selectors untouched during bulk upgrades
+          continue
         }
         replaceSelectors.push(s)
       }

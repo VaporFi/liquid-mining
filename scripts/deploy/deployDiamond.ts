@@ -12,7 +12,7 @@ const CHAIN_ID = ['avalanche', 'fuji'].includes(network.name)
   : '43113'
 // WARNING: the order here is important, check src/DiamondInit.sol
 export const defaultArgs: DiamondInit.ArgsStruct = {
-  unlockFee: '1000', // 10%
+  unlockFee: '500', // 5% Instant Exit default
   depositToken: addresses.vpnd[CHAIN_ID],
   feeToken: addresses.usdc[CHAIN_ID],
   rewardToken: addresses.vape[CHAIN_ID],
@@ -23,6 +23,9 @@ export const defaultArgs: DiamondInit.ArgsStruct = {
   labsMultisig: addresses.teamMultisig[CHAIN_ID],
   burnWallet: BURN_WALLET,
 }
+
+// First funded season is currentSeasonId + 1 = 40, matching SeasonClaimFacet.FIRST_CLAIMABLE_SEASON
+export const DEFAULT_INITIAL_SEASON_ID = 39
 
 export const FacetNames = getFacets()
 
@@ -55,10 +58,11 @@ export default async function deployDiamond(
     facetsByName[FacetName] = facet
   }
 
-  // Add facets to diamond
-  console.log('Args: ', Object.values(args))
-  const functionCall = diamondInit.interface.encodeFunctionData('init', [
+  // Add facets to diamond (seed currentSeasonId = 39 so first funded season is 40, claimable by SeasonClaimFacet)
+  console.log('Args: ', Object.values(args), 'initialSeasonId:', DEFAULT_INITIAL_SEASON_ID)
+  const functionCall = diamondInit.interface.encodeFunctionData('initWithSeason', [
     Object.values(args),
+    DEFAULT_INITIAL_SEASON_ID,
   ])
 
   await addFacets(

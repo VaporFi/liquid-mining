@@ -29,11 +29,12 @@ contract DepositFacetV3 {
     error DepositFacet__Less_Than_One_Day();
     error DepositFacet__ZeroAmount();
 
-    // MiningPassFacet errors (preserved selectors)
+    // MiningPassFacet errors (preserved selectors + fee ceiling guard)
     error MiningPassFacet__InvalidTier();
     error MiningPassFacet__InsufficientBalance();
     error MiningPassFacet__SeasonEnded();
     error MiningPassFacet__InvalidFeeReceivers();
+    error MiningPassFacet__FeeExceedsMax(uint256 actualFee, uint256 maxFee);
 
     /// @notice Same events as DepositFacet and MiningPassFacet so indexers keep working
     event Deposit(uint256 indexed seasonId, address indexed user, uint256 amount);
@@ -59,6 +60,17 @@ contract DepositFacetV3 {
     /// @param _tier Target Mining Pass tier (if <= current tier, pass purchase is skipped and deposit proceeds)
     /// @param _amount Amount of VPND to deposit, must be greater than zero
     function purchaseAndDeposit(uint256 _tier, uint256 _amount) external nonReentrant {
+        _purchaseAndDeposit(_tier, _amount, type(uint256).max);
+    }
+
+    /// @notice Atomically upgrade Mining Pass (only if fee <= `_maxFee`) and deposit VPND in one transaction
+    /// @dev Preferred UI entry point: protects users with existing USDC allowances against pass fee increases
+    ///      between quote and execution.
+    function purchaseAndDepositWithMaxFee(uint256 _tier, uint256 _amount, uint256 _maxFee) external nonReentrant {
+        _purchaseAndDeposit(_tier, _amount, _maxFee);
+    }
+
+    function _purchaseAndDeposit(uint256 _tier, uint256 _amount, uint256 _maxFee) internal {
         LPausable.enforceIsUnpaused(s);
         if (_amount == 0) revert DepositFacet__ZeroAmount();
 
@@ -80,6 +92,9 @@ contract DepositFacetV3 {
             }
 
             _passFee = _computeUpgradeFee(_feeForPassedTier, s.miningPassTierToFee[_userData.miningPassTier], _currentSeason.startTimestamp);
+            if (_passFee > _maxFee) {
+                revert MiningPassFacet__FeeExceedsMax(_passFee, _maxFee);
+            }
 
             if (_feeToken.balanceOf(msg.sender) < _passFee) {
                 revert MiningPassFacet__InsufficientBalance();

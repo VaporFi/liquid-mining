@@ -16,6 +16,9 @@ import { BoostFacetV3 } from "src/facets/BoostFacetV3.sol";
 import { UnlockFacetV2 } from "src/facets/UnlockFacetV2.sol";
 import { FeeCollectorFacetV2 } from "src/facets/FeeCollectorFacetV2.sol";
 import { SeasonClaimFacet } from "src/facets/SeasonClaimFacet.sol";
+import { SeasonStartFacet } from "src/facets/SeasonStartFacet.sol";
+import { LiquidMiningEmissionsController } from "src/emissions/LiquidMiningEmissionsController.sol";
+import { DiamondInit } from "src/upgradeInitializers/DiamondInit.sol";
 import { LPausable__PausedFeature } from "src/libraries/LPausable.sol";
 import { LAuthorizable__OnlyAuthorized } from "src/libraries/LAuthorizable.sol";
 
@@ -72,8 +75,9 @@ contract Phase1QuickWinsTest is DiamondTest {
         depRep[0] = DepositFacetV3.deposit.selector;
         cuts[0] = IDiamondCut.FacetCut(address(depositImpl), IDiamondCut.FacetCutAction.Replace, depRep);
 
-        bytes4[] memory depAdd = new bytes4[](1);
+        bytes4[] memory depAdd = new bytes4[](2);
         depAdd[0] = DepositFacetV3.purchaseAndDeposit.selector;
+        depAdd[1] = DepositFacetV3.purchaseAndDepositWithMaxFee.selector;
         cuts[1] = IDiamondCut.FacetCut(address(depositImpl), IDiamondCut.FacetCutAction.Add, depAdd);
 
         bytes4[] memory mpRep = new bytes4[](2);
@@ -81,8 +85,9 @@ contract Phase1QuickWinsTest is DiamondTest {
         mpRep[1] = MiningPassFacetV2.miningPassOf.selector;
         cuts[2] = IDiamondCut.FacetCut(address(miningPassImpl), IDiamondCut.FacetCutAction.Replace, mpRep);
 
-        bytes4[] memory mpAdd = new bytes4[](1);
+        bytes4[] memory mpAdd = new bytes4[](2);
         mpAdd[0] = MiningPassFacetV2.getMiningPassFee.selector;
+        mpAdd[1] = MiningPassFacetV2.purchaseWithMaxFee.selector;
         cuts[3] = IDiamondCut.FacetCut(address(miningPassImpl), IDiamondCut.FacetCutAction.Add, mpAdd);
 
         bytes4[] memory bstRep = new bytes4[](1);
@@ -292,6 +297,159 @@ contract Phase1QuickWinsTest is DiamondTest {
         assertEq(feeToken.balanceOf(alice), 5e6);
         (uint256 tier, ) = miningPassFacet.miningPassOf(alice);
         assertEq(tier, 0);
+
+        // Standalone pass purchase ALSO reverts in the final <24h after deposits close
+        vm.startPrank(alice);
+        vm.expectRevert(MiningPassFacetV2.MiningPassFacet__DepositsClosed.selector);
+        miningPassFacet.purchase(1);
+
+        vm.expectRevert(MiningPassFacetV2.MiningPassFacet__DepositsClosed.selector);
+        miningPassFacet.purchaseWithMaxFee(1, 5e6);
+        vm.stopPrank();
+    }
+
+    function test_PassPurchaseWithMaxFee_ProtectsExistingAllowance() public {
+        uint256 tier2Fee = miningPassFacet.getMiningPassFee(alice, 2); // 1 USDC
+        feeToken.mint(alice, 10e6);
+        depositToken.mint(alice, 20_000e18);
+
+        // Alice has a large pre-existing USDC allowance (10 USDC)
+        vm.startPrank(alice);
+        feeToken.approve(address(diamond), 10e6);
+        depositToken.approve(address(diamond), 20_000e18);
+
+        // Standalone purchaseWithMaxFee reverts if actual fee exceeds quoted maxFee
+        vm.expectRevert(abi.encodeWithSelector(MiningPassFacetV2.MiningPassFacet__FeeExceedsMax.selector, tier2Fee, tier2Fee - 1));
+        miningPassFacet.purchaseWithMaxFee(2, tier2Fee - 1);
+
+        // Combined purchaseAndDepositWithMaxFee reverts if actual fee exceeds quoted maxFee
+        vm.expectRevert(abi.encodeWithSelector(DepositFacetV3.MiningPassFacet__FeeExceedsMax.selector, tier2Fee, tier2Fee - 1));
+        depositFacet.purchaseAndDepositWithMaxFee(2, 20_000e18, tier2Fee - 1);
+
+        // Succeeds when actual fee <= maxFee
+        depositFacet.purchaseAndDepositWithMaxFee(2, 20_000e18, tier2Fee);
+        vm.stopPrank();
+
+        (uint256 tier, ) = miningPassFacet.miningPassOf(alice);
+        assertEq(tier, 2);
+        assertEq(feeToken.balanceOf(alice), 10e6 - tier2Fee);
+        assertEq(manager.getDepositAmountOfUser(alice, 40), 20_000e18);
+    }
+
+    function _deployFreshReleaseDiamond() internal returns (address freshAddr) {
+        DiamondCutFacet freshCut = new DiamondCutFacet();
+        LiquidMiningDiamond freshDiamond = new LiquidMiningDiamond(owner, address(freshCut));
+        freshAddr = address(freshDiamond);
+        DiamondInit freshInit = new DiamondInit();
+
+        IDiamondCut.FacetCut[] memory freshCuts = new IDiamondCut.FacetCut[](7);
+        {
+            bytes4[] memory aSel = new bytes4[](1);
+            aSel[0] = AuthorizationFacet.authorize.selector;
+            freshCuts[0] = IDiamondCut.FacetCut(address(new AuthorizationFacet()), IDiamondCut.FacetCutAction.Add, aSel);
+
+            bytes4[] memory mSel = new bytes4[](6);
+            mSel[0] = DiamondManagerFacet.setEmissionsManager.selector;
+            mSel[1] = DiamondManagerFacet.getCurrentSeasonId.selector;
+            mSel[2] = DiamondManagerFacet.getRewardTokenToDistribute.selector;
+            mSel[3] = DiamondManagerFacet.getSeasonEndTimestamp.selector;
+            mSel[4] = DiamondManagerFacet.getDepositAmountOfUser.selector;
+            mSel[5] = DiamondManagerFacet.getUserClaimedRewards.selector;
+            freshCuts[1] = IDiamondCut.FacetCut(address(new DiamondManagerFacet()), IDiamondCut.FacetCutAction.Add, mSel);
+
+            bytes4[] memory dSel = new bytes4[](2);
+            dSel[0] = DepositFacetV3.deposit.selector;
+            dSel[1] = DepositFacetV3.purchaseAndDepositWithMaxFee.selector;
+            freshCuts[2] = IDiamondCut.FacetCut(address(new DepositFacetV3()), IDiamondCut.FacetCutAction.Add, dSel);
+        }
+        {
+            bytes4[] memory mpSel = new bytes4[](2);
+            mpSel[0] = MiningPassFacetV2.getMiningPassFee.selector;
+            mpSel[1] = MiningPassFacetV2.miningPassOf.selector;
+            freshCuts[3] = IDiamondCut.FacetCut(address(new MiningPassFacetV2()), IDiamondCut.FacetCutAction.Add, mpSel);
+
+            UnlockFacetV2 freshUnl = new UnlockFacetV2();
+            bytes4[] memory uSel = new bytes4[](2);
+            uSel[0] = UnlockFacetV2.getUnlockFee.selector;
+            uSel[1] = freshUnl.COOLDOWN_PERIOD.selector;
+            freshCuts[4] = IDiamondCut.FacetCut(address(freshUnl), IDiamondCut.FacetCutAction.Add, uSel);
+
+            bytes4[] memory sSel = new bytes4[](1);
+            sSel[0] = SeasonStartFacet.startNewSeasonFunded.selector;
+            freshCuts[5] = IDiamondCut.FacetCut(address(new SeasonStartFacet()), IDiamondCut.FacetCutAction.Add, sSel);
+
+            bytes4[] memory cSel = new bytes4[](2);
+            cSel[0] = SeasonClaimFacet.claim.selector;
+            cSel[1] = SeasonClaimFacet.getClaimable.selector;
+            freshCuts[6] = IDiamondCut.FacetCut(address(new SeasonClaimFacet()), IDiamondCut.FacetCutAction.Add, cSel);
+        }
+
+        DiamondInit.Args memory args = DiamondInit.Args({
+            unlockFee: 500,
+            depositToken: address(depositToken),
+            feeToken: address(feeToken),
+            rewardToken: address(rewardToken),
+            stratosphere: address(stratosphereMock),
+            xVAPE: passOnlyRec,
+            passport: retiredRec,
+            replenishmentPool: unlockRec1,
+            labsMultisig: unlockRec2,
+            burnWallet: address(0xdead)
+        });
+
+        DiamondCutFacet(freshAddr).diamondCut(
+            freshCuts,
+            address(freshInit),
+            abi.encodeWithSelector(DiamondInit.initWithSeason.selector, args, 39)
+        );
+    }
+
+    function test_FreshDeploy_InitWithSeason39_StartsSeason40AndSettlesCleanly() public {
+        vm.startPrank(owner);
+        address freshDiamond = _deployFreshReleaseDiamond();
+
+        assertEq(DiamondManagerFacet(freshDiamond).getCurrentSeasonId(), 39);
+        assertEq(UnlockFacetV2(freshDiamond).getUnlockFee(), 500);
+        assertEq(UnlockFacetV2(freshDiamond).COOLDOWN_PERIOD(), 0);
+
+        LiquidMiningEmissionsController controller = new LiquidMiningEmissionsController(
+            address(rewardToken),
+            freshDiamond,
+            1_680_000e18,
+            541_432e18,
+            40,
+            15_000e18,
+            20 days,
+            7 days,
+            40 days
+        );
+        AuthorizationFacet(freshDiamond).authorize(owner);
+        DiamondManagerFacet(freshDiamond).setEmissionsManager(address(controller));
+
+        // First funded season is Season 40 -> claimable by SeasonClaimFacet!
+        SeasonStartFacet(freshDiamond).startNewSeasonFunded(10_000e18, block.timestamp + 30 days);
+        assertEq(DiamondManagerFacet(freshDiamond).getCurrentSeasonId(), 40);
+        vm.stopPrank();
+
+        // Alice deposits with pass upgrade in Season 40, then settles cleanly after season ends
+        uint256 fee = MiningPassFacetV2(freshDiamond).getMiningPassFee(alice, 2);
+        depositToken.mint(alice, 20_000e18);
+        feeToken.mint(alice, fee);
+        vm.startPrank(alice);
+        depositToken.approve(freshDiamond, 20_000e18);
+        feeToken.approve(freshDiamond, fee);
+        DepositFacetV3(freshDiamond).purchaseAndDepositWithMaxFee(2, 20_000e18, fee);
+        vm.stopPrank();
+
+        vm.warp(DiamondManagerFacet(freshDiamond).getSeasonEndTimestamp(40) + 1);
+        (bool claimable, uint256 rewardDue, uint256 principalDue, ) = SeasonClaimFacet(freshDiamond).getClaimable(40, alice);
+        assertTrue(claimable);
+        assertEq(rewardDue, 10_000e18);
+        assertEq(principalDue, 20_000e18);
+
+        SeasonClaimFacet(freshDiamond).claim(40, alice);
+        assertEq(rewardToken.balanceOf(alice), 10_000e18);
+        assertEq(depositToken.balanceOf(alice), 20_000e18);
     }
 
     // -------------------------------------------------------------------------

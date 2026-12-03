@@ -83,7 +83,7 @@ contract Phase1QuickWinsForkTest is Test {
         unlockImpl = new UnlockFacetV2();
         feeCollectorImpl = new FeeCollectorFacetV2();
 
-        IDiamondCut.FacetCut[] memory cuts = new IDiamondCut.FacetCut[](9);
+        IDiamondCut.FacetCut[] memory cuts = new IDiamondCut.FacetCut[](10);
 
         bytes4[] memory depRep = new bytes4[](1);
         depRep[0] = DepositFacetV3.deposit.selector;
@@ -109,26 +109,32 @@ contract Phase1QuickWinsForkTest is Test {
         feeRep[1] = FeeCollectorFacetV2.collectUnlockFees.selector;
         cuts[4] = IDiamondCut.FacetCut(address(feeCollectorImpl), IDiamondCut.FacetCutAction.Replace, feeRep);
 
-        bytes4[] memory depAdd = new bytes4[](1);
+        bytes4[] memory depAdd = new bytes4[](2);
         depAdd[0] = DepositFacetV3.purchaseAndDeposit.selector;
+        depAdd[1] = DepositFacetV3.purchaseAndDepositWithMaxFee.selector;
         cuts[5] = IDiamondCut.FacetCut(address(depositImpl), IDiamondCut.FacetCutAction.Add, depAdd);
+
+        bytes4[] memory mpAdd = new bytes4[](1);
+        mpAdd[0] = MiningPassFacetV2.purchaseWithMaxFee.selector;
+        cuts[6] = IDiamondCut.FacetCut(address(miningPassImpl), IDiamondCut.FacetCutAction.Add, mpAdd);
 
         bytes4[] memory unlAdd = new bytes4[](2);
         unlAdd[0] = UnlockFacetV2.getUnlockFee.selector;
         unlAdd[1] = UnlockFacetV2.unlockWithMaxFee.selector;
-        cuts[6] = IDiamondCut.FacetCut(address(unlockImpl), IDiamondCut.FacetCutAction.Add, unlAdd);
+        cuts[7] = IDiamondCut.FacetCut(address(unlockImpl), IDiamondCut.FacetCutAction.Add, unlAdd);
 
         bytes4[] memory feeAdd = new bytes4[](2);
         feeAdd[0] = FeeCollectorFacetV2.collectMiningPassFees.selector;
         feeAdd[1] = FeeCollectorFacetV2.collectPendingFees.selector;
-        cuts[7] = IDiamondCut.FacetCut(address(feeCollectorImpl), IDiamondCut.FacetCutAction.Add, feeAdd);
+        cuts[8] = IDiamondCut.FacetCut(address(feeCollectorImpl), IDiamondCut.FacetCutAction.Add, feeAdd);
 
         bytes4[] memory rem = new bytes4[](1);
         rem[0] = SEL_SET_PENDING_WITHDRAWALS;
-        cuts[8] = IDiamondCut.FacetCut(address(0), IDiamondCut.FacetCutAction.Remove, rem);
+        cuts[9] = IDiamondCut.FacetCut(address(0), IDiamondCut.FacetCutAction.Remove, rem);
 
+        // Set 5% unlock fee BEFORE activating UnlockFacetV2 (zero 10% Instant Exit transition window)
+        mgr.setUnlockFee(500);
         IDiamondCut(DIAMOND).diamondCut(cuts, address(0), "");
-        mgr.setUnlockFee(500); // 5% Instant Exit fee
         vm.stopPrank();
     }
 
@@ -147,9 +153,9 @@ contract Phase1QuickWinsForkTest is Test {
         assertEq(vm.load(DIAMOND, bytes32(uint256(23))), preCutSlot23FeeToken);
         assertEq(vm.load(DIAMOND, bytes32(uint256(26))), preCutSlot26EmissionsManager);
 
-        // Selector count: 83 - 1 + 5 = 87
+        // Selector count: 83 - 1 + 7 = 89
         assertEq(preCutSelectorCount, 83);
-        assertEq(_countSelectors(), 87);
+        assertEq(_countSelectors(), 89);
 
         // Protected live facets unchanged (preserves PermissionlessSeasonScheduler!)
         assertEq(loupe.facetAddress(0x0a2aeabc), LIVE_SEASON_START_FACET);
@@ -198,8 +204,11 @@ contract Phase1QuickWinsForkTest is Test {
         IERC20(VPND).approve(DIAMOND, depositAmt);
         IERC20(USDC).approve(DIAMOND, expectedPassFee);
 
-        // 1-click Buy Tier 2 Pass & Lock 20k VPND
-        DepositFacetV3(DIAMOND).purchaseAndDeposit(2, depositAmt);
+        // Slippage-protected 1-click Buy Tier 2 Pass & Lock 20k VPND
+        vm.expectRevert(abi.encodeWithSelector(DepositFacetV3.MiningPassFacet__FeeExceedsMax.selector, expectedPassFee, expectedPassFee - 1));
+        DepositFacetV3(DIAMOND).purchaseAndDepositWithMaxFee(2, depositAmt, expectedPassFee - 1);
+
+        DepositFacetV3(DIAMOND).purchaseAndDepositWithMaxFee(2, depositAmt, expectedPassFee);
 
         (uint256 tier, uint256 limit) = MiningPassFacetV2(DIAMOND).miningPassOf(user);
         assertEq(tier, 2);
