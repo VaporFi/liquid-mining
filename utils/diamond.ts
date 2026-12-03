@@ -22,6 +22,99 @@ export enum FacetCutAction {
   Remove = 2,
 }
 
+/**
+ * Permanently retired selectors from the Season 40 relaunch and Phase 1 cut.
+ * No generic upgrade helper may re-add or replace any of these selectors.
+ */
+export const RETIRED_SELECTORS: ReadonlySet<string> = new Set([
+  '0xdf409589', // startNewSeason(uint256)
+  '0x36a4a844', // startNewSeasonWithDuration(uint256,uint8)
+  '0x560cf6f5', // startNewSeasonWithEndTimestamp(uint256,uint256)
+  '0xbc67f25f', // claimTokensForSeason()
+  '0x275b629e', // setSeasonEndTimestamp(uint256,uint256)
+  '0x4784f6bc', // setCurrentSeasonId(uint256)
+  '0x5c1624ab', // changeBoostPoints(address[],uint256[])
+  '0x7d74bef8', // returnPrincipal(address[])
+  '0x16890b2a', // automatedClaim(uint256,address)
+  '0x59dff494', // automatedClaimBatch(uint256,address[])
+  '0x04da60a5', // setPendingWithdrawals(address,address,uint256)
+])
+
+/**
+ * Selectors whose facet address is pinned by external contracts (e.g. PermissionlessSeasonScheduler)
+ * and must not be replaced or removed by generic upgrade scripts.
+ */
+export const PROTECTED_SELECTORS: ReadonlySet<string> = new Set([
+  '0x0a2aeabc', // startNewSeasonFunded(uint256,uint256) — pinned in PermissionlessSeasonScheduler
+])
+
+/**
+ * Explicit active facet set for the current release (Season 40 + Phase 1 Quick Wins).
+ * Generic deploy/upgrade helpers use this list instead of blindly scanning src/facets/.
+ */
+export const RELEASE_FACETS: readonly string[] = [
+  'AuthorizationFacet',
+  'BoostFacetV3',
+  'DepositFacetV3',
+  'DiamondLoupeFacet',
+  'DiamondManagerFacet',
+  'FeeCollectorFacetV2',
+  'MiningPassFacetV2',
+  'OwnershipFacet',
+  'PausationFacet',
+  'SeasonClaimFacet',
+  'SeasonStartFacet',
+  'UnlockFacetV2',
+  'WithdrawFacet',
+]
+
+/**
+ * Superseded legacy facet contract names that must never be routed back onto the live diamond
+ * through generic single-facet upgrade scripts.
+ */
+export const LEGACY_FACET_NAMES: ReadonlySet<string> = new Set([
+  'BoostFacet',
+  'BoostFacetV2',
+  'ClaimFacet',
+  'DepositFacet',
+  'DepositFacetV2',
+  'FeeCollectorFacet',
+  'MiningPassFacet',
+  'PrincipalReturnFacet',
+  'UnlockFacet',
+])
+
+export function assertAllowedFacetName(facetName: string): void {
+  if (LEGACY_FACET_NAMES.has(facetName)) {
+    throw new Error(
+      `Refusing to route superseded legacy facet "${facetName}". Use the active release facet or an explicit reviewed cut manifest.`
+    )
+  }
+}
+
+export function assertSafeDiamondCut(cut: FacetCut[]): void {
+  for (const entry of cut) {
+    for (const rawSelector of entry.functionSelectors) {
+      const selector = rawSelector.toLowerCase()
+      if (
+        (entry.action === FacetCutAction.Replace ||
+          entry.action === FacetCutAction.Remove) &&
+        PROTECTED_SELECTORS.has(selector)
+      ) {
+        throw new Error(
+          `Refusing diamondCut: selector ${selector} is protected (pinned by PermissionlessSeasonScheduler) and must not be replaced or removed`
+        )
+      }
+      if (entry.action === FacetCutAction.Remove) continue
+      if (RETIRED_SELECTORS.has(selector)) {
+        throw new Error(
+          `Refusing diamondCut: selector ${selector} is permanently retired and must not be restored`
+        )
+      }
+    }
+  }
+}
+
 export function getSelectors(contract: BaseContract): string[] {
   const selectors: string[] = []
   contract.interface.forEachFunction((func) => {
@@ -50,6 +143,11 @@ export async function addOrReplaceFacets(
     const selectors = getSelectors(f)
 
     for (const s of selectors) {
+      if (RETIRED_SELECTORS.has(s.toLowerCase())) {
+        throw new Error(
+          `Refusing to route retired selector ${s}. Use an explicit reviewed cut manifest (e.g. deploy/build-phase1-cut.mjs).`
+        )
+      }
       const addr = await loupe.facetAddress(s.toString())
 
       if (addr === ZeroAddress) {
@@ -58,6 +156,11 @@ export async function addOrReplaceFacets(
       }
 
       if (addr.toLowerCase() !== (await f.getAddress()).toLowerCase()) {
+        if (PROTECTED_SELECTORS.has(s.toLowerCase())) {
+          throw new Error(
+            `Refusing to replace protected selector ${s} (pinned by PermissionlessSeasonScheduler).`
+          )
+        }
         replaceSelectors.push(s)
       }
     }
@@ -97,7 +200,10 @@ export async function addFacets(
 ): Promise<void> {
   const cut = []
   for (const f of facets) {
-    const selectors = getSelectors(f)
+    const selectors = getSelectors(f).filter(
+      (s) => !RETIRED_SELECTORS.has(s.toLowerCase())
+    )
+    if (!selectors.length) continue
     const facetAddress = await f.getAddress()
 
     cut.push({
@@ -160,11 +266,12 @@ export async function replaceFacet(
 
 async function doCut(
   diamondAddress: string,
-  cut: any[],
+  cut: FacetCut[],
   initContract: string,
   initData: string,
   safe?: Safe
 ): Promise<void> {
+  assertSafeDiamondCut(cut)
   const cutter = await ethers.getContractAt('DiamondCutFacet', diamondAddress)
   console.log('Cutting diamond...')
 
