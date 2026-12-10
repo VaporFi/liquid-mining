@@ -435,8 +435,8 @@ async function rehearse(forkRpc, forkBlock, unlockFeeBps) {
 
 async function main() {
   const unlockFeeBps = Number(opt("--unlock-fee-bps", "500"));
-  if (!Number.isInteger(unlockFeeBps) || unlockFeeBps < 0 || unlockFeeBps > 10000) {
-    throw new Error(`invalid --unlock-fee-bps: ${unlockFeeBps}`);
+  if (!Number.isInteger(unlockFeeBps) || unlockFeeBps < 0 || unlockFeeBps > 500) {
+    throw new Error(`invalid --unlock-fee-bps: ${unlockFeeBps} (must be integer 0..500 bps for Phase 1 Instant Exit)`);
   }
 
   if (flag("--rehearse")) {
@@ -472,7 +472,13 @@ async function main() {
         verifiedCountAfter: r.selectorCountAfter,
       },
       rehearsal: {
-        forkRpc,
+        forkRpcHost: (() => {
+          try {
+            return new URL(forkRpc).host;
+          } catch {
+            return "custom-rpc";
+          }
+        })(),
         forkBlock: Number(r.block),
         ownerNonceAtFork: r.nonce0,
         failures: r.failures,

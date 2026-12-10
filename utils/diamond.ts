@@ -85,7 +85,10 @@ export const LEGACY_FACET_NAMES: ReadonlySet<string> = new Set([
 ])
 
 export function assertAllowedFacetName(facetName: string): void {
-  if (LEGACY_FACET_NAMES.has(facetName)) {
+  const normalizedName = (
+    facetName.includes(':') ? facetName.split(':').pop() ?? facetName : facetName
+  ).trim()
+  if (LEGACY_FACET_NAMES.has(normalizedName)) {
     throw new Error(
       `Refusing to route superseded legacy facet "${facetName}". Use the active release facet or an explicit reviewed cut manifest.`
     )
@@ -200,13 +203,11 @@ export async function addOrReplaceFacets(
     })
   }
 
-  // Guard: never activate Instant Exit (UnlockFacetV2) while unlockFee is still above 5% (500 bps)
+  // Guard: never activate Instant Exit (UnlockFacetV2) while unlockFee (AppStorage slot 6) is above 5% (500 bps).
+  // Read storage slot 6 directly because getUnlockFee() is not yet routed on a pre-cut diamond.
   if (introducesInstantExit) {
-    const manager = await ethers.getContractAt(
-      ['function getUnlockFee() view returns (uint256)'],
-      diamondAddress
-    )
-    const currentUnlockFee = await manager.getUnlockFee()
+    const rawSlot = await ethers.provider.getStorage(diamondAddress, 6)
+    const currentUnlockFee = BigInt(rawSlot)
     if (currentUnlockFee > 500n) {
       throw new Error(
         `Refusing diamondCut that routes Instant Exit (UnlockFacetV2) while unlockFee is ${currentUnlockFee.toString()} bps (> 500 bps). Call setUnlockFee(500) before cutting UnlockFacetV2 or execute deploy/phase1-quick-wins-manifest.json.`
