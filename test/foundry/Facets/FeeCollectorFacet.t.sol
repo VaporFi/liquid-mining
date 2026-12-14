@@ -8,7 +8,9 @@ import { ClaimFacet } from "src/facets/ClaimFacet.sol";
 import { BoostFacet, BoostFacet__BoostAlreadyClaimed } from "src/facets/BoostFacet.sol";
 import { UnlockFacet } from "src/facets/UnlockFacet.sol";
 import { FeeCollectorFacet } from "src/facets/FeeCollectorFacet.sol";
+import { AuthorizationFacet } from "src/facets/AuthorizationFacet.sol";
 import { DiamondManagerFacet } from "src/facets/DiamondManagerFacet.sol";
+import { LAuthorizable__OnlyAuthorized } from "src/libraries/LAuthorizable.sol";
 import { ERC20Mock } from "test/foundry/mocks/ERC20Mock.sol";
 import { StratosphereMock } from "test/foundry/mocks/StratosphereMock.sol";
 import "src/libraries/LPercentages.sol";
@@ -51,6 +53,7 @@ contract FeeCollectorFacetTest is DiamondTest {
         depositFeeProportions[1] = 2500;
         diamondManagerFacet.setUnlockFeeReceivers(depositFeeReceivers, depositFeeProportions);
         diamondManagerFacet.setBoostFeeReceivers(depositFeeReceivers, depositFeeProportions);
+        AuthorizationFacet(address(diamond)).authorize(makeAddr("diamondOwner"));
 
         vm.stopPrank();
     }
@@ -84,6 +87,18 @@ contract FeeCollectorFacetTest is DiamondTest {
 
         vm.startPrank(makeAddr("diamondOwner"));
         feeCollectorFacet.collectBoostFees();
+    }
+
+    function test_collectFees_RevertIf_Unauthorized() public {
+        address unauthorized = makeAddr("unauthorized");
+
+        vm.startPrank(unauthorized);
+        vm.expectRevert(LAuthorizable__OnlyAuthorized.selector);
+        feeCollectorFacet.collectUnlockFees();
+
+        vm.expectRevert(LAuthorizable__OnlyAuthorized.selector);
+        feeCollectorFacet.collectBoostFees();
+        vm.stopPrank();
     }
 
     // Helper functions
