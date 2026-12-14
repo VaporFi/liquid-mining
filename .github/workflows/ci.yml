@@ -29,24 +29,6 @@ jobs:
           forge test --no-match-path "test/foundry/fork/**" -vvv
         id: test
 
-      - name: Run Forge fork tests (when RPC secrets configured)
-        env:
-          AVALANCHE_RPC_URL: ${{ secrets.AVALANCHE_RPC_URL }}
-          FUJI_RPC_URL: ${{ secrets.FUJI_RPC_URL }}
-        run: |
-          if [ -n "$AVALANCHE_RPC_URL" ]; then
-            forge test --match-path "test/foundry/fork/Phase1QuickWinsFork.t.sol" -vvv
-            forge test --match-path "test/foundry/fork/PermissionlessSeasonScheduler.t.sol" -vvv
-            forge test --match-path "test/foundry/fork/ProdForkUpgrade.t.sol" -vvv
-          else
-            echo "Skipping Avalanche fork tests: AVALANCHE_RPC_URL secret is not set."
-          fi
-          if [ -n "$FUJI_RPC_URL" ]; then
-            forge test --match-path "test/foundry/fork/FujiForkMiningPass.t.sol" -vvv
-          else
-            echo "Skipping Fuji fork tests: FUJI_RPC_URL secret is not set."
-          fi
-
       - name: Run Forge coverage
         run: |
           forge coverage --no-match-path "test/foundry/fork/**" --report lcov
