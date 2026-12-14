@@ -36,6 +36,10 @@ jobs:
       - name: Setup LCOV
         uses: hrishikesh-kadam/setup-lcov@v1
 
+      - name: Configure LCOV for Foundry tracefiles
+        run: |
+          printf "check_data_consistency = 0\nignore_errors = inconsistent,deprecated,empty\n" > ~/.lcovrc
+
       - name: Report code coverage
         uses: zgosalvez/github-actions-report-lcov@v3
         with:
