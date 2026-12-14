@@ -41,6 +41,17 @@ contract DiamondInit {
     // You can add parameters to this function in order to pass in
     // data to set your own state variables
     function init(Args memory _args) external {
+        _init(_args);
+    }
+
+    /// @notice Fresh release deployment initializer that seeds `currentSeasonId` (e.g. 39 so the first
+    ///         SeasonStartFacet.startNewSeasonFunded creates season 40, matching SeasonClaimFacet.FIRST_CLAIMABLE_SEASON).
+    function initWithSeason(Args memory _args, uint256 _initialSeasonId) external {
+        _init(_args);
+        s.currentSeasonId = _initialSeasonId;
+    }
+
+    function _init(Args memory _args) internal {
         // adding ERC165 data
         LDiamond.DiamondStorage storage ds = LDiamond.diamondStorage();
         ds.supportedInterfaces[type(IERC165).interfaceId] = true;

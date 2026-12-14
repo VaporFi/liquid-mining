@@ -1,6 +1,6 @@
 import LiquidMiningDiamond from '../deployments/LiquidMiningDiamond.json'
 import { deployContract } from '../utils/deployContract'
-import { addOrReplaceFacets } from '../utils/diamond'
+import { addOrReplaceFacets, assertAllowedFacetName } from '../utils/diamond'
 import yargs from 'yargs'
 
 const argv = yargs(process.argv.slice(2)).options({
@@ -21,6 +21,8 @@ async function main() {
   if (!facetName) {
     throw new Error('Facet name is required')
   }
+
+  assertAllowedFacetName(facetName)
 
   console.log('Upgrading facet', facetName)
   const diamondAddress =
